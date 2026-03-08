@@ -12,12 +12,12 @@ from src.cache.sqlite_cache import cache_get, cache_set
 
 KST = timezone(timedelta(hours=9))
 
-BASE_URL = "http://openapi.molit.go.kr"
+BASE_URL = "https://apis.data.go.kr"
 
 ENDPOINTS = {
-    "trade": "/OpenAPI_ToolInstall498/service/rest/RTMSDataSvcAptTrade/getRTMSDataSvcAptTrade",
-    "trade_detail": "/OpenAPI_ToolInstall498/service/rest/RTMSDataSvcAptTradeDev/getRTMSDataSvcAptTradeDev",
-    "rent": "/OpenAPI_ToolInstall498/service/rest/RTMSDataSvcAptRent/getRTMSDataSvcAptRent",
+    "trade": "/1613000/RTMSDataSvcAptTrade/getRTMSDataSvcAptTrade",
+    "trade_detail": "/1613000/RTMSDataSvcAptTradeDev/getRTMSDataSvcAptTradeDev",
+    "rent": "/1613000/RTMSDataSvcAptRent/getRTMSDataSvcAptRent",
 }
 
 # 24시간 (초)
@@ -41,7 +41,7 @@ def _parse_xml_items(xml_text: str) -> list[dict]:
 
     # 에러 체크
     result_code = root.findtext(".//resultCode")
-    if result_code and result_code != "00":
+    if result_code and result_code not in ("00", "000"):
         result_msg = root.findtext(".//resultMsg", "알 수 없는 오류")
         raise ValueError(f"API 오류 ({result_code}): {result_msg}")
 
@@ -56,119 +56,77 @@ def _parse_xml_items(xml_text: str) -> list[dict]:
     return result
 
 
+def _safe_int(value: str | None, default: int = 0) -> int:
+    """문자열을 int로 변환한다. 실패 시 기본값 반환."""
+    if not value:
+        return default
+    try:
+        return int(value.strip().replace(",", ""))
+    except ValueError:
+        return default
+
+
+def _safe_float(value: str | None, default: float = 0.0) -> float:
+    """문자열을 float로 변환한다. 실패 시 기본값 반환."""
+    if not value:
+        return default
+    try:
+        return float(value.strip())
+    except ValueError:
+        return default
+
+
+def _safe_str(value: str | None) -> str:
+    """문자열을 안전하게 strip한다."""
+    return value.strip() if value else ""
+
+
 def _normalize_trade_item(raw: dict) -> dict:
-    """매매 거래 원시 데이터를 정규화한다."""
-    price_str = raw.get("거래금액", "0").strip().replace(",", "")
-    try:
-        price = int(price_str)
-    except ValueError:
-        price = 0
+    """매매 거래 원시 데이터를 정규화한다.
 
-    try:
-        area = float(raw.get("전용면적", "0").strip())
-    except ValueError:
-        area = 0.0
-
-    try:
-        floor_val = int(raw.get("층", "0").strip())
-    except ValueError:
-        floor_val = 0
-
-    try:
-        built = int(raw.get("건축년도", "0").strip())
-    except ValueError:
-        built = 0
-
-    try:
-        year = int(raw.get("년", "0").strip())
-    except ValueError:
-        year = 0
-
-    try:
-        month = int(raw.get("월", "0").strip())
-    except ValueError:
-        month = 0
-
-    try:
-        day = int(raw.get("일", "0").strip())
-    except ValueError:
-        day = 0
-
+    API 응답 필드명: aptNm, dealAmount, excluUseAr, floor, buildYear,
+    dealYear, dealMonth, dealDay, umdNm, jibun, sggCd, cdealDay, dealingGbn
+    레거시 한국어 필드도 폴백으로 지원한다.
+    """
     return {
-        "apt_name": raw.get("아파트", "").strip(),
-        "price_10k_won": price,
-        "area_sqm": area,
-        "floor": floor_val,
-        "built_year": built,
-        "year": year,
-        "month": month,
-        "day": day,
-        "dong": raw.get("법정동", "").strip(),
-        "jibun": raw.get("지번", "").strip(),
-        "region_code": raw.get("지역코드", "").strip(),
-        "cancel_yn": raw.get("해제여부", "").strip(),
-        "trade_type": raw.get("거래유형", "").strip(),
+        "apt_name": _safe_str(raw.get("aptNm") or raw.get("아파트")),
+        "price_10k_won": _safe_int(raw.get("dealAmount") or raw.get("거래금액")),
+        "area_sqm": _safe_float(raw.get("excluUseAr") or raw.get("전용면적")),
+        "floor": _safe_int(raw.get("floor") or raw.get("층")),
+        "built_year": _safe_int(raw.get("buildYear") or raw.get("건축년도")),
+        "year": _safe_int(raw.get("dealYear") or raw.get("년")),
+        "month": _safe_int(raw.get("dealMonth") or raw.get("월")),
+        "day": _safe_int(raw.get("dealDay") or raw.get("일")),
+        "dong": _safe_str(raw.get("umdNm") or raw.get("법정동")),
+        "jibun": _safe_str(raw.get("jibun") or raw.get("지번")),
+        "region_code": _safe_str(raw.get("sggCd") or raw.get("지역코드")),
+        "cancel_yn": _safe_str(raw.get("cdealDay") or raw.get("해제여부")),
+        "trade_type": _safe_str(raw.get("dealingGbn") or raw.get("거래유형")),
     }
 
 
 def _normalize_rent_item(raw: dict) -> dict:
-    """전월세 거래 원시 데이터를 정규화한다."""
-    deposit_str = raw.get("보증금액", "0").strip().replace(",", "")
-    try:
-        deposit = int(deposit_str)
-    except ValueError:
-        deposit = 0
+    """전월세 거래 원시 데이터를 정규화한다.
 
-    monthly_str = raw.get("월세금액", "0").strip().replace(",", "")
-    try:
-        monthly = int(monthly_str)
-    except ValueError:
-        monthly = 0
-
-    try:
-        area = float(raw.get("전용면적", "0").strip())
-    except ValueError:
-        area = 0.0
-
-    try:
-        floor_val = int(raw.get("층", "0").strip())
-    except ValueError:
-        floor_val = 0
-
-    try:
-        built = int(raw.get("건축년도", "0").strip())
-    except ValueError:
-        built = 0
-
-    try:
-        year = int(raw.get("년", "0").strip())
-    except ValueError:
-        year = 0
-
-    try:
-        month = int(raw.get("월", "0").strip())
-    except ValueError:
-        month = 0
-
-    try:
-        day = int(raw.get("일", "0").strip())
-    except ValueError:
-        day = 0
-
+    API 응답 필드명: aptNm, deposit, monthlyRent, excluUseAr, floor,
+    buildYear, dealYear, dealMonth, dealDay, umdNm, sggCd,
+    contractTerm, useRRRight
+    레거시 한국어 필드도 폴백으로 지원한다.
+    """
     return {
-        "apt_name": raw.get("아파트", "").strip(),
-        "deposit_10k_won": deposit,
-        "monthly_rent_10k_won": monthly,
-        "area_sqm": area,
-        "floor": floor_val,
-        "built_year": built,
-        "year": year,
-        "month": month,
-        "day": day,
-        "dong": raw.get("법정동", "").strip(),
-        "region_code": raw.get("지역코드", "").strip(),
-        "contract_period": raw.get("계약기간", "").strip(),
-        "contract_type": raw.get("갱신요구권사용", "").strip(),
+        "apt_name": _safe_str(raw.get("aptNm") or raw.get("아파트")),
+        "deposit_10k_won": _safe_int(raw.get("deposit") or raw.get("보증금액")),
+        "monthly_rent_10k_won": _safe_int(raw.get("monthlyRent") or raw.get("월세금액")),
+        "area_sqm": _safe_float(raw.get("excluUseAr") or raw.get("전용면적")),
+        "floor": _safe_int(raw.get("floor") or raw.get("층")),
+        "built_year": _safe_int(raw.get("buildYear") or raw.get("건축년도")),
+        "year": _safe_int(raw.get("dealYear") or raw.get("년")),
+        "month": _safe_int(raw.get("dealMonth") or raw.get("월")),
+        "day": _safe_int(raw.get("dealDay") or raw.get("일")),
+        "dong": _safe_str(raw.get("umdNm") or raw.get("법정동")),
+        "region_code": _safe_str(raw.get("sggCd") or raw.get("지역코드")),
+        "contract_period": _safe_str(raw.get("contractTerm") or raw.get("계약기간")),
+        "contract_type": _safe_str(raw.get("useRRRight") or raw.get("갱신요구권사용")),
     }
 
 
